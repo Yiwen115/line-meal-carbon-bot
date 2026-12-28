@@ -28,7 +28,7 @@ function newSession() {
     classCode: null, isTeacher: false, source: null, nextSource: null,
     weighing: null, weighingGrams: null, people: null, supplyKg: null, menu: null, date: null, culprit: null, culprits: [], answers: [], commitment: null,
     nextWeighing: null, nextWeighingGrams: null, nextPeople: null, nextSupplyKg: null, nextMenu: null, nextDate: null, badges: [],
-    pendingWeighing: null, pendingStage: null, qualityIssues: [], audit: [], updatedAt: null,
+    pendingWeighing: null, pendingStage: null, weighDraft: null, weighStep: 0, weighStage: 'first', qualityIssues: [], audit: [], updatedAt: null,
     manualTakeover: false, takeoverReason: null, awaitingTakeoverReason: false, failureReason: null };
 }
 function qr(items) { return items.map(t => ({ type: 'action', action: { type: 'message', label: t.slice(0, 20), text: t } })); }
@@ -106,12 +106,12 @@ function pendingTask(s) {
     case 'choose_role': return '未完成任務，選角色拿秘密任務';
     case 'choose_role_more': return '未完成任務，選兼任角色或點完成選角';
     case 'vote': return '未完成任務，投票猜哪一類剩最多';
-    case 'weighing': return '未完成任務，輸入五分類公斤、人數、供餐量、菜單與日期';
+    case 'weighing': return `未完成任務，秤重第${(s.weighStep||0)+1}/10步，${WEIGH_STEPS[s.weighStep||0].label}`;
     case 'confirm_anomaly': return '未完成任務，確認異常數據是否無誤';
     case 'answer': return '未完成任務，回答AI落差追問';
     case 'commitment': return '未完成任務，選份量做法拿承諾卡';
     case 'await_next': return `未完成任務，下一餐再秤驗證承諾，${s.commitment}`;
-    case 'next_weighing': return '未完成任務，輸入下一餐秤重';
+    case 'next_weighing': return `未完成任務，下一餐秤重第${(s.weighStep||0)+1}/10步`;
     case 'done': return '五站已完成，可以看碳帳本或重新開始';
     default: return '還沒開始，點開始解謎進第一站';
   }
@@ -122,6 +122,7 @@ function progressText(s) {
   return `目前進度，第${idx + 1}站${STATIONS[idx]}\n場次 ${s.classCode || '未加入'}，組別 ${s.group || '未選'}，角色 ${(s.roles && s.roles.length ? s.roles.join('兼') : s.role) || '未選'}，模式 ${s.mode === 'paper' ? '紙本代輸入' : 'LINE'}${s.manualTakeover ? '，教師人工接手中' : ''}\n${kgText}\n${pendingTask(s)}`;
 }
 function resumePrompt(s) {
+  if((s.state==='weighing'||s.state==='next_weighing')&&s.weighDraft) return stepPrompt(s,progressText(s));
   const buttons = {
     choose_group: ['第1組', '第2組', '第3組', '第4組', '第5組', '第6組'],
     choose_role: Object.keys(ROLES), vote: EDIBLE, commitment: ACTIONS,
@@ -142,7 +143,7 @@ function clueText(s) {
   return `我的線索\n組別 ${s.group}\n角色 ${roles.join('兼')}\n${roles.map(r => `線索，${ROLES[r].clue}`).join('\n')}\n${s.secret}\n暗示句，${roles.map(r => ROLES[r].hint).join('，')}\n${s.event ? s.event + '\n' : ''}${progressText(s)}`;
 }
 function help() {
-  return msg('一餐碳帳本剩食偵探，五站大冒險\n\n點開始解謎，選組別和角色\n投票猜哪類剩最多，秤完公布真兇\n輸入五分類公斤解鎖，AI追問落差\n選份量做法拿承諾卡，下一餐再秤打浪費怪獸\n沒手機的組別由組長或老師打紙本代輸入\n\n圖文選單是快捷入口，不是跳關按鈕，還沒到那一站會提醒你先完成目前任務',
+  return msg('一餐碳帳本剩食偵探，五站大冒險\n\n點開始解謎，選組別和角色\n投票猜哪類剩最多，秤完公布真兇\n一步一步填秤重解鎖，AI追問落差\n選份量做法拿承諾卡，下一餐再秤打浪費怪獸\n沒手機的組別由組長或老師打紙本代輸入\n\n圖文選單是快捷入口，不是跳關按鈕，還沒到那一站會提醒你先完成目前任務',
     ['開始解謎', '輸入秤重', '我的線索', '碳帳本', '下一餐再秤']);
 }
 function gate(s, need) {
@@ -176,7 +177,7 @@ function submitWeighing(s, text, stage) {
   s.qualityIssues = [...errors, ...warnings];
   if (errors.length) {
     touch(s, '秤重品質檢查未過');
-    return msg(`資料還不能解鎖，先補齊或修正\n${errors.map(e => `，${e}`).join('\n')}\n\n照格式重打一次\n${WEIGH_FORMAT}`);
+    return msg(`資料還不能解鎖，先補齊或修正\n${errors.map(e => `，${e}`).join('\n')}`);
   }
   if (warnings.length) {
     s.pendingWeighing = parsed; s.pendingStage = stage; s.state = 'confirm_anomaly';
@@ -184,6 +185,76 @@ function submitWeighing(s, text, stage) {
     return msg(`異常數據提醒，先不要直接計算\n${warnings.map(w => `，${w}`).join('\n')}\n\n數字真的沒打錯就點確認無誤，打錯就點重新輸入再打一次`, ['確認無誤', '重新輸入']);
   }
   return acceptWeighing(s, parsed, stage);
+}
+
+const WEIGH_STEPS=[
+ {key:'主食',label:'主食剩多少公斤',example:'1.2',buttons:['0公斤','0.5公斤','1公斤','1.2公斤','2公斤']},
+ {key:'蛋白質',label:'蛋白質剩多少公斤',example:'0.3',buttons:['0公斤','0.3公斤','0.5公斤','1公斤']},
+ {key:'蔬菜水果',label:'蔬菜水果剩多少公斤',example:'0.7',buttons:['0公斤','0.5公斤','0.7公斤','1公斤']},
+ {key:'湯醬',label:'湯醬剩多少公斤，先瀝乾再秤',example:'0.2',buttons:['0公斤','0.2公斤','0.5公斤','1公斤']},
+ {key:'不可食',label:'不可食剩多少公斤，骨頭果皮放這裡',example:'0.4',buttons:['0公斤','0.4公斤','0.5公斤','1公斤']},
+ {key:'people',label:'這一餐幾個人吃',example:'30',buttons:['1人','5人','10人','30人']},
+ {key:'supplyKg',label:'供餐量總共多少公斤',example:'18',buttons:['5公斤','10公斤','18公斤','20公斤']},
+ {key:'menu',label:'菜單是什麼',example:'雞腿飯',buttons:['雞腿飯','排骨飯','素食餐','自助餐']},
+ {key:'source',label:'剩食來源是哪裡',example:'學校午餐',buttons:SOURCES},
+ {key:'date',label:'日期是哪一天',example:'今天',buttons:['今天','昨天']},
+];
+function todayTaipei(offset=0){const d=new Date(Date.now()+offset*86400000);return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).format(d);}
+function stepPrompt(s,intro=''){
+ const step=WEIGH_STEPS[s.weighStep];
+ const done=Object.keys(s.weighDraft||{}).length;
+ return msg(`${intro?intro+'\n\n':''}第${s.weighStep+1}/10步，${step.label}？\n直接打數字或點按鈕，範例${step.example}${s.weighStep<5?'，也可以打700公克':''}${step.key==='date'?'，不打就預設今天':''}`,
+  [...step.buttons,...(s.weighStep>0?['上一步']:[]),'取消秤重']);
+}
+function startWeighing(s,stage,intro){
+ s.state=stage==='next'?'next_weighing':'weighing';s.weighStage=stage;s.weighDraft={};s.weighStep=0;
+ return stepPrompt(s,intro);
+}
+function finishWizard(s){
+ const d=s.weighDraft,kg={},grams={};
+ for(const c of CATEGORIES){grams[c]=d[c+'Grams'];kg[c]=grams[c]/1000;}
+ const parsed={kg,grams,missing:[],people:d.people,supplyKg:d.supplyKg,menu:d.menu,source:d.source,date:d.date||todayTaipei()};
+ const {errors,warnings}=validateWeighing(parsed,{previousDate:s.weighStage==='next'?s.date:null});
+ s.qualityIssues=[...errors,...warnings];
+ if(errors.length){ // 日期顛倒等回到日期步
+   s.weighStep=9;return msg(`先修正，${errors.join('，')}\n\n第10/10步，日期是哪一天？\n範例今天，或打2026-12-29`,['今天','昨天','上一步','取消秤重']);
+ }
+ if(warnings.length){s.pendingWeighing=parsed;s.pendingStage=s.weighStage;s.state='confirm_anomaly';touch(s,'秤重異常提醒');
+   return msg(`異常數據提醒，先不要直接計算\n${warnings.map(w=>`，${w}`).join('\n')}\n\n數字真的沒打錯就點確認無誤，打錯就點重新輸入一步一步重填`,['確認無誤','重新輸入']);}
+ const stage=s.weighStage;s.weighDraft=null;s.weighStep=0;
+ return acceptWeighing(s,parsed,stage);
+}
+function handleWeighStep(s,text){
+ if(!s.weighDraft) return startWeighing(s,s.state==='next_weighing'?'next':'first','一步一步填，不用打一長串');
+ if(text==='取消秤重'){s.weighDraft=null;s.weighStep=0;s.state=s.weighStage==='next'?'await_next':'vote';return msg('已取消秤重，進度保留，準備好再點輸入秤重',['輸入秤重','我的線索','碳帳本']);}
+ if(text==='上一步'){if(s.weighStep>0)s.weighStep--;return stepPrompt(s,'回到上一步，重新填這一格');}
+ const step=WEIGH_STEPS[s.weighStep];const d=s.weighDraft;
+ const num=text.match(/^([0-9]+(?:\.[0-9]+)?)\s*(公克|克|g|公斤|kg|人)?$/i);
+ if(s.weighStep<5){
+   if(!num)return msg(`這一步只要打${step.key}公斤數，範例${step.example}，沒剩打0`,[...step.buttons,'上一步','取消秤重']);
+   const isGram=num[2]&&/公克|克|^g$/i.test(num[2]);
+   d[step.key+'Grams']=Math.round(isGram?Number(num[1]):Number(num[1])*1000);
+ }else if(step.key==='people'){
+   if(!num||!Number.isInteger(Number(num[1]))||Number(num[1])<=0)return msg('人數要打大於0的整數，範例30，點按鈕也可以',[...step.buttons,'上一步','取消秤重']);
+   d.people=Number(num[1]);
+ }else if(step.key==='supplyKg'){
+   if(!num||Number(num[1])<=0)return msg('供餐量要打大於0的公斤數，範例18',[...step.buttons,'上一步','取消秤重']);
+   d.supplyKg=Number(num[1]);
+ }else if(step.key==='menu'){
+   if(text.length<1)return stepPrompt(s);d.menu=text.replace(/^菜單\s*[:：]?\s*/,'');
+ }else if(step.key==='source'){
+   d.source=text.replace(/^來源\s*[:：]?\s*/,'');
+ }else if(step.key==='date'){
+   if(text==='今天'||text==='預設今天')d.date=todayTaipei();
+   else if(text==='昨天')d.date=todayTaipei(-1);
+   else if(/^\d{4}-\d{2}-\d{2}$/.test(text)&&!Number.isNaN(Date.parse(text)))d.date=text;
+   else return msg('日期點今天就好，或打2026-12-29這種格式',['今天','昨天','上一步','取消秤重']);
+ }
+ touch(s,'秤重步驟'+step.key);
+ if(s.weighStep>=WEIGH_STEPS.length-1)return finishWizard(s);
+ s.weighStep++;
+ const filled=step.key==='people'?d.people+'人':step.key==='supplyKg'?d.supplyKg+'公斤':s.weighStep<=5?fmt(d[step.key+'Grams']/1000)+'公斤':d[step.key];
+ return stepPrompt(s,`好，${CATEGORIES.includes(step.key)?step.key:step.label.replace(/剩多少公斤.*|總共多少公斤|是什麼|是哪裡|幾個人吃/g,'')}記下${filled}`);
 }
 
 // Pure state machine, rng injectable for tests. Returns array of LINE messages.
@@ -261,14 +332,12 @@ function handle(s, rawText, rng = Math.random) {
     if (!s.role) return gate(s, '還沒選組別和角色，先完成第一站');
     if (!s.vote) return gate(s, '還沒投票預測，先完成第二站廚房後場投票，預測留下來才能跟實際公斤比落差');
     if (s.weighing && s.state !== 'weighing') return gate(s, '這一餐已經秤過了，先完成推理和承諾卡，下一餐用下一餐再秤');
-    s.state = 'weighing';
-    return msg(`第三站秤重密室，照格式輸入，湯醬先瀝乾，五分類、人數、供餐量、菜單、日期都要有\n${WEIGH_FORMAT}\n上面是格式示意，請換成你們秤到的真數字`);
+    return startWeighing(s,'first','第三站秤重密室，一步一步填，不用打一長串');
   }
   if (text === '下一餐再秤') {
     if (!s.commitment) return gate(s, '還沒有待驗證的承諾卡，先完成前四站拿到承諾卡');
     if (s.state === 'done') return gate(s, '這一輪已經結案，要再玩一輪請重新開始');
-    s.state = 'next_weighing';
-    return msg(`第五站下一餐之門，你們的承諾是${s.commitment}\n照同格式輸入下一餐，五分類、人數、供餐量、菜單、日期都要有，分類標準要跟上一餐一樣\n${WEIGH_FORMAT}`);
+    return startWeighing(s,'next',`第五站下一餐之門，你們的承諾是${s.commitment}，一步一步填，分類標準跟上一餐一樣`);
   }
   if (s.state === 'confirm_anomaly') {
     if (text === '確認無誤') {
@@ -280,8 +349,7 @@ function handle(s, rawText, rng = Math.random) {
     if (text === '重新輸入') {
       const stage = s.pendingStage;
       s.pendingWeighing = null; s.pendingStage = null;
-      s.state = stage === 'next' ? 'next_weighing' : 'weighing';
-      return msg(`好，重新輸入一次，檢查單位和人數\n${WEIGH_FORMAT}`);
+      return startWeighing(s,stage,'好，一步一步重新填，檢查單位和人數');
     }
     return msg('先確認異常數據，點確認無誤或重新輸入', ['確認無誤', '重新輸入']);
   }
@@ -321,10 +389,10 @@ function handle(s, rawText, rng = Math.random) {
     case 'vote': {
       if (!EDIBLE.includes(text)) return msg('請投票選一類可食剩食', EDIBLE);
       s.vote = text; s.state = 'weighing'; s.badges.push('完成預測'); touch(s, '投票預測');
-      return msg(`你投${text}最可疑，記住了\n吃完去秤，照格式輸入\n${WEIGH_FORMAT}`);
+      return startWeighing(s,'first',`你投${text}最可疑，記住了，吃完去秤，一步一步填`);
     }
     case 'weighing':
-      return submitWeighing(s, text, 'first');
+      return handleWeighStep(s, text);
     case 'answer': {
       if (text.length < 4) return msg('再多寫一點，要引用公斤或事件證據，不要只寫口號');
       s.answers.push(text); s.state = 'commitment'; s.badges.push('完成推理'); touch(s, '回答追問');
@@ -336,7 +404,7 @@ function handle(s, rawText, rng = Math.random) {
       return msg(`承諾卡\n${s.group} ${s.role}\n真兇分類 ${s.culprit}\n下次改 ${text}\n下一餐再秤，公斤有降才打得贏浪費怪獸\n\n到下一餐時點下一餐再秤`, ['碳帳本', '下一餐再秤', '我的線索']);
     }
     case 'next_weighing':
-      return submitWeighing(s, text, 'next');
+      return handleWeighStep(s, text);
     case 'await_next':
       return gate(s, '承諾卡拿到了，下一餐吃完點下一餐再秤驗證');
     default:
@@ -345,4 +413,4 @@ function handle(s, rawText, rng = Math.random) {
 }
 
 module.exports = { ROLES, CATEGORIES, EDIBLE, EVENTS, STATIONS, ACTIONS, WEIGH_FORMAT, SOURCES, classSessions, newSession, handle,
-  parseWeighing, validateWeighing, sortedEdible, edibleTotal, ledger, progressText, pendingTask };
+  parseWeighing, validateWeighing, WEIGH_STEPS, todayTaipei, sortedEdible, edibleTotal, ledger, progressText, pendingTask };
