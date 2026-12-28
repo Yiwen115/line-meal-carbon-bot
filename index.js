@@ -38,3 +38,6 @@ function png2(res,file){try{const dir='node_modules/@fontsource/noto-sans-tc/fil
 app.get('/richmenu2.png',(req,res)=>png2(res,'richmenu.svg'));
 app.get('/avatar2.png',(req,res)=>png2(res,'avatar.svg'));
 const fs=require('fs');
+function png3(res,file){try{const dir='node_modules/@fontsource/noto-sans-tc/files';const fonts=fs.readdirSync(dir).filter(f=>f.endsWith('-900-normal.woff2')).map(f=>path.join(dir,f));let svg=fs.readFileSync(file,'utf8').replace(/Noto Sans TC,Microsoft JhengHei,sans-serif/g,'sans-serif');const r=new Resvg(svg,{font:{fontFiles:fonts,loadSystemFonts:false,defaultFontFamily:'sans-serif',sansSerifFamily:'sans-serif'}});res.type('png').send(r.render().asPng());}catch(e){res.status(500).send(String(e&&e.stack||e));}}
+app.get('/richmenu3.png',(req,res)=>png3(res,'richmenu.svg'));
+app.get('/avatar3.png',(req,res)=>png3(res,'avatar.svg'));
