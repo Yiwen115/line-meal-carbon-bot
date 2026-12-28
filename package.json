@@ -2,7 +2,7 @@
   "name": "meal-carbon-line-bot",
   "version": "1.0.0",
   "main": "index.js",
-  "scripts": { "start": "node index.js" },
-  "dependencies": { "express": "^4.19.2", "@resvg/resvg-js": "^2.6.2", "@fontsource/noto-sans-tc": "^5.1.0" },
+  "scripts": { "start": "node index.js", "postinstall": "curl -L -o NotoSansTC.ttf https://github.com/google/fonts/raw/main/ofl/notosanstc/NotoSansTC%5Bwght%5D.ttf" },
+  "dependencies": { "express": "^4.19.2", "@resvg/resvg-js": "^2.6.2" },
   "engines": { "node": ">=18" }
 }
