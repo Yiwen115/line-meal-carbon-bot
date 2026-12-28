@@ -8,7 +8,20 @@ const ROLES = {
   '清運人員': { clue: '你知道剩食最後去向，分類混在一起最難處理', secret: '秘密任務，只能暗示不能直說，你看過湯醬把公斤灌大', hint: '我只說一句，秤之前記得先瀝乾，數字才準' },
 };
 const CATEGORIES = ['飯麵', '肉蛋', '蔬菜水果', '湯醬', '骨頭果皮'];
-const EDIBLE = ['飯麵', '肉蛋', '蔬菜水果', '湯醬'];
+// 分帳原則，可食固體、液體、不可食分開算，湯醬不混進每人可食剩食，骨頭果皮不算浪費
+const EDIBLE = ['飯麵', '肉蛋', '蔬菜水果'];
+const LIQUID = ['湯醬'];
+const INEDIBLE = ['骨頭果皮'];
+const MENU_CLUES = {
+  '雞腿飯': '今日菜單線索，雞腿飯，飯麵份量固定，肉蛋通常受歡迎，蔬菜水果要看今天好不好吃，先看菜單再投票，不要亂猜',
+  '排骨飯': '今日菜單線索，排骨飯，骨頭會進骨頭果皮帳不算浪費，飯麵和蔬菜水果才是可食剩食重點，先看菜單再投票',
+  '素食餐': '今日菜單線索，素食餐，肉蛋那格放豆製品和蛋，蔬菜水果種類多，要想哪一類最容易剩，先看菜單再投票',
+};
+const ROUND1_REASONS = ['供餐量太多', '份量固定太大', '菜色不喜歡', '吃不方便', '時間太趕', '證據不足無法判定'];
+const ROUND2_EVIDENCE = ['供餐量證據', '公斤排序證據', '事件卡證據', '同學回饋證據', '證據不足無法判定'];
+const CAUSES = ['供餐量太多', '份量固定太大', '菜色不喜歡', '吃不方便', '時間太趕', '湯醬太多'];
+const SATIETY = ['吃很飽', '剛剛好', '有點餓', '吃不飽'];
+const REPLAY = ['想再玩一次', '普通', '不想再玩'];
 // 舊名稱只作輸入相容，畫面一律顯示小孩版名稱
 const CATEGORY_ALIASES = { '主食': '飯麵', '蛋白質': '肉蛋', '不可食': '骨頭果皮' };
 const EVENTS = [
@@ -31,7 +44,9 @@ function newSession() {
     weighing: null, weighingGrams: null, people: null, supplyKg: null, menu: null, date: null, culprit: null, culprits: [], answers: [], commitment: null,
     nextWeighing: null, nextWeighingGrams: null, nextPeople: null, nextSupplyKg: null, nextMenu: null, nextDate: null, badges: [],
     pendingWeighing: null, pendingStage: null, weighDraft: null, weighStep: 0, weighStage: 'first', qualityIssues: [], audit: [], updatedAt: null,
-    manualTakeover: false, takeoverReason: null, awaitingTakeoverReason: false, failureReason: null };
+    manualTakeover: false, takeoverReason: null, awaitingTakeoverReason: false, failureReason: null,
+    menuClue: null, answerRound: 0, causes: [], evidence: [], cannotJudge: false,
+    satiety: null, replayWillingness: null, startedAt: null, completedAt: null, ending: null };
 }
 function qr(items) { return items.map(t => ({ type: 'action', action: { type: 'message', label: t.slice(0, 20), text: t } })); }
 function msg(text, items) {
@@ -87,7 +102,7 @@ function validateWeighing(parsed, opts = {}) {
     const total = CATEGORIES.reduce((sum, c) => sum + parsed.kg[c], 0);
     if (parsed.supplyKg && total > parsed.supplyKg) warnings.push(`剩食合計${total.toFixed(2)}公斤比供餐量${parsed.supplyKg}公斤還多，請確認`);
     if (parsed.people > 0 && edibleTotal(parsed.kg) / parsed.people > 2) {
-      warnings.push(`每人能吃的剩食${(edibleTotal(parsed.kg) / parsed.people).toFixed(2)}公斤異常高，請確認人數與公斤`);
+      warnings.push(`每人可食剩食${(edibleTotal(parsed.kg) / parsed.people).toFixed(2)}公斤異常高，請確認人數與公斤`);
     }
   }
   if (parsed.people > 500) warnings.push(`人數${parsed.people}異常多，請確認是不是多打一個0`);
@@ -95,6 +110,14 @@ function validateWeighing(parsed, opts = {}) {
 }
 function sortedEdible(kg) { return EDIBLE.slice().sort((a, b) => kg[b] - kg[a]); }
 function edibleTotal(kg) { return EDIBLE.reduce((s, c) => s + (kg[c] || 0), 0); }
+function accountTotals(kg, people) {
+  const solid = edibleTotal(kg), liquid = LIQUID.reduce((s, c) => s + (kg[c] || 0), 0), inedible = INEDIBLE.reduce((s, c) => s + (kg[c] || 0), 0);
+  return { solidEdibleKg: solid, liquidKg: liquid, inedibleKg: inedible, perPersonSolidKg: people ? solid / people : null };
+}
+function accountText(kg, people) {
+  const a = accountTotals(kg, people);
+  return `可食帳 ${fmt(a.solidEdibleKg)}公斤，每人${people ? fmt(a.perPersonSolidKg) : '未算'}公斤\n液體帳湯醬 ${fmt(a.liquidKg)}公斤，液體分開算不混進可食\n不可食帳骨頭果皮 ${fmt(a.inedibleKg)}公斤，不算浪費`;
+}
 function fmt(n) { return Number(n).toFixed(2); }
 function stationIndex(s) {
   if (!s.group || !s.role) return 0;
@@ -111,7 +134,9 @@ function pendingTask(s) {
     case 'vote': return '未完成任務，投票猜哪一類剩最多';
     case 'weighing': return `未完成任務，${(s.weighStep||0)>=5?'秤重最後確認人數供餐量菜單來源日期':`秤重第${(s.weighStep||0)+1}/5步，${WEIGH_STEPS[s.weighStep||0].label}`}`;
     case 'confirm_anomaly': return '未完成任務，確認異常數據是否無誤';
-    case 'answer': return '未完成任務，回答AI落差追問';
+    case 'answer': return `未完成任務，AI追問第${s.answerRound || 1}/3輪`;
+    case 'satiety': return '未完成任務，回答飽足感';
+    case 'replay': return '未完成任務，回答第二次意願';
     case 'commitment': return '未完成任務，選份量做法拿承諾卡';
     case 'await_next': return `未完成任務，下一餐再秤驗證承諾，${s.commitment}`;
     case 'next_weighing': return `未完成任務，${(s.weighStep||0)>=5?'下一餐秤重最後確認':'下一餐秤重第'+((s.weighStep||0)+1)+'/5步'}`;
@@ -121,14 +146,16 @@ function pendingTask(s) {
 }
 function progressText(s) {
   const idx = stationIndex(s);
-  const kgText = s.weighing ? `已秤能吃的剩食${fmt(edibleTotal(s.weighing))}公斤${s.people ? `，每人${fmt(edibleTotal(s.weighing) / s.people)}公斤` : ''}` : '還沒秤重';
+  const kgText = s.weighing ? `已秤可食剩食${fmt(edibleTotal(s.weighing))}公斤，液體湯醬${fmt(s.weighing['湯醬'])}公斤另記${s.people ? `，每人${fmt(edibleTotal(s.weighing) / s.people)}公斤` : ''}` : '還沒秤重';
   return `目前進度，第${idx + 1}站${STATIONS[idx]}\n場次 ${s.classCode || '未加入'}，組別 ${s.group || '未選'}，角色 ${(s.roles && s.roles.length ? s.roles.join('兼') : s.role) || '未選'}，模式 ${s.mode === 'paper' ? '紙本代輸入' : 'LINE'}${s.manualTakeover ? '，教師人工接手中' : ''}\n${kgText}\n${pendingTask(s)}`;
 }
 function resumePrompt(s) {
   if((s.state==='weighing'||s.state==='next_weighing')&&s.weighDraft) return stepPrompt(s,progressText(s));
   const buttons = {
     choose_group: ['第1組', '第2組', '第3組', '第4組', '第5組', '第6組'],
-    choose_role: Object.keys(ROLES), vote: EDIBLE, commitment: ACTIONS,
+    choose_role: Object.keys(ROLES), vote: [...EDIBLE, '菜單雞腿飯', '菜單排骨飯', '菜單素食餐'], commitment: ACTIONS,
+    answer: s.answerRound === 1 ? ROUND1_REASONS : s.answerRound === 2 ? ROUND2_EVIDENCE : [...CAUSES, '證據不足無法判定', '選好了'],
+    satiety: SATIETY, replay: REPLAY,
     confirm_anomaly: ['確認無誤', '重新輸入'],
   }[s.state] || ['輸入秤重', '我的線索', '碳帳本', '下一餐再秤'];
   return msg(`${progressText(s)}\n\n接著做這一站，不用從頭開始`, buttons);
@@ -136,9 +163,11 @@ function resumePrompt(s) {
 function ledger(s) {
   if (!s.weighing) return `碳帳本還沒有秤重\n${progressText(s)}`;
   const kg = s.weighing, order = sortedEdible(kg);
-  const lines = CATEGORIES.map(c => `${c} ${fmt(kg[c])}公斤${c === '骨頭果皮' ? '，骨頭果皮不算浪費' : ''}`).join('\n');
-  const next = s.nextWeighing ? `\n下一餐每人能吃的剩食 ${fmt(edibleTotal(s.nextWeighing) / s.nextPeople)}公斤` : '';
-  return `一餐碳帳本三欄帳\n${s.group || ''} ${s.date || ''} ${s.menu || ''} 人數${s.people} 供餐量${s.supplyKg}公斤\n\n秤到多少公斤\n${lines}\n能吃的剩食合計 ${fmt(edibleTotal(kg))}公斤，每人 ${fmt(edibleTotal(kg) / s.people)}公斤${next}\n排序密碼 ${order.join('大於')}\n\n為什麼剩\n${s.answers.length ? s.answers.join('，') : '還沒推理，第三站回答追問後會寫進來'}\n\n下次改多少\n${s.commitment ? s.commitment : '還沒定案，第四站選份量做法後會寫進來'}\n\n${pendingTask(s)}\n碳排只在有可靠係數來源時以教學估算區間換算，沒來源只寫公斤`;
+  const lines = CATEGORIES.map(c => `${c} ${fmt(kg[c])}公斤${c === '骨頭果皮' ? '，不可食帳不算浪費' : c === '湯醬' ? '，液體帳分開算' : '，可食帳'}`).join('\n');
+  const next = s.nextWeighing ? `\n下一餐每人可食剩食 ${fmt(edibleTotal(s.nextWeighing) / s.nextPeople)}公斤，液體湯醬${fmt(s.nextWeighing['湯醬'])}公斤另記，不可食骨頭果皮${fmt(s.nextWeighing['骨頭果皮'])}公斤另記` : '';
+  const causes = s.cannotJudge ? '證據不足無法判定，案件繼續調查' : (s.causes.length ? `多重真兇，${s.causes.join('、')}` : '');
+  const extra = [s.satiety ? `飽足感${s.satiety}` : '', s.replayWillingness ? `第二次意願${s.replayWillingness}` : '', s.ending ? `結局${s.ending}` : ''].filter(Boolean).join('，');
+  return `一餐碳帳本三欄帳\n${s.group || ''} ${s.date || ''} ${s.menu || ''} 人數${s.people} 供餐量${s.supplyKg}公斤\n\n秤到多少公斤\n${lines}\n${accountText(kg, s.people)}${next}\n可食排序密碼 ${order.join('大於')}\n\n為什麼剩\n${[causes, s.answers.join('，')].filter(Boolean).join('，') || '還沒推理，第三站回答追問後會寫進來'}${extra ? '\n' + extra : ''}\n\n下次改多少\n${s.commitment ? s.commitment : '還沒定案，第四站選份量做法後會寫進來'}\n\n${pendingTask(s)}\n碳排只在有可靠係數來源時以教學估算區間換算，沒來源只寫公斤`;
 }
 function clueText(s) {
   if (!s.role) return `還沒選角色，先點開始解謎選組別和角色\n${progressText(s)}`;
@@ -146,11 +175,39 @@ function clueText(s) {
   return `我的線索\n組別 ${s.group}\n角色 ${roles.join('兼')}\n${roles.map(r => `線索，${ROLES[r].clue}`).join('\n')}\n${s.secret}\n暗示句，${roles.map(r => ROLES[r].hint).join('，')}\n${s.event ? s.event + '\n' : ''}${progressText(s)}`;
 }
 function help() {
-  return msg('歡迎來到一餐碳帳本剩食偵探，五站大冒險\n\n點開始解謎，選組別和角色\n投票猜哪一類剩最多，飯麵、肉蛋、蔬菜水果、湯醬\n吃完一步一步秤5類，飯麵放飯和麵，肉蛋放肉和蛋，蔬菜水果放菜和水果，湯醬先瀝乾，骨頭果皮放不能吃的，骨頭果皮不算浪費\n秤完公布真兇，AI追問落差，選份量做法拿承諾卡，下一餐再秤打浪費怪獸\n沒手機的組別由組長或老師打紙本代輸入\n\n圖文選單是快捷入口，不是跳關按鈕，還沒到那一站會提醒你先完成目前任務',
+  return msg('歡迎來到一餐碳帳本剩食偵探，五站大冒險\n\n點開始解謎，選組別和角色\n先看今日菜單線索，再投票猜哪一類可食剩食剩最多，飯麵、肉蛋、蔬菜水果\n吃完一步一步秤5類，飯麵放飯和麵，肉蛋放肉和蛋，蔬菜水果放菜和水果，湯醬是液體帳先瀝乾分開算，骨頭果皮是不可食帳放不能吃的，骨頭果皮不算浪費\n秤完公布多重真兇，AI只追問3輪，每輪給新線索，證據不足可以選無法判定，選份量做法拿承諾卡，下一餐再秤並回答飽足感和第二次意願\n沒手機的組別由組長或老師打紙本代輸入\n\n圖文選單是快捷入口，不是跳關按鈕，還沒到那一站會提醒你先完成目前任務',
     ['開始解謎', '輸入秤重', '我的線索', '碳帳本', '下一餐再秤']);
 }
 function gate(s, need) {
   return msg(`還不能跳關，${need}\n${progressText(s)}`, ['繼續解謎', '我的線索', '碳帳本']);
+}
+function roundPrompt(s, intro = '') {
+  const kg = s.weighing, hit = s.culprits.includes(s.vote);
+  if (s.answerRound === 1) {
+    return msg(`${intro ? intro + '\n\n' : ''}AI追問第1/3輪，新線索，預測和實際的落差\n你投${s.vote}，實際可食真兇是${s.culprit}，${fmt(kg[s.culprits[0]])}公斤，${hit ? '猜中了也要說證據' : '猜錯了，這就是落差'}\n為什麼會這樣，點一個原因或直接打一句，證據不足就選無法判定，不要硬猜`, ROUND1_REASONS);
+  }
+  if (s.answerRound === 2) {
+    return msg(`${intro ? intro + '\n\n' : ''}AI追問第2/3輪，新線索，供餐和事件\n供餐量${s.supplyKg}公斤，人數${s.people}人，每人可食剩食${fmt(edibleTotal(kg) / s.people)}公斤，液體湯醬${fmt(kg['湯醬'])}公斤另記，不可食骨頭果皮${fmt(kg['骨頭果皮'])}公斤另記\n${s.event}\n哪一個證據最能支持你的原因，證據不足就選無法判定`, ROUND2_EVIDENCE);
+  }
+  const picked = s.causes.length ? `已選${s.causes.join('、')}，可以再選或點選好了` : '真兇通常不只一個，選1到3個原因，選完點選好了';
+  return msg(`${intro ? intro + '\n\n' : ''}AI追問第3/3輪，新線索，改善不能讓人吃不飽\n下一餐菜色和人數可能不同，不能只比總公斤，要看每人可食剩食，也要看飽足感\n${picked}，證據不足就選無法判定`, [...CAUSES, '證據不足無法判定', '選好了']);
+}
+function finalize(s) {
+  const before = edibleTotal(s.weighing) / s.people;
+  const after = edibleTotal(s.nextWeighing) / s.nextPeople;
+  const hungry = s.satiety === '有點餓' || s.satiety === '吃不飽';
+  const improved = after < before;
+  const win = improved && !hungry && !s.cannotJudge;
+  s.ending = s.cannotJudge ? '證據不足，案件需要繼續調查'
+    : improved && hungry ? '剩食變少但有人沒吃飽，不能算成功'
+    : improved ? '成功改善且維持飽足，真正的源頭減量者'
+    : '找到問題但改善無效，下一輪換做法';
+  s.state = 'done'; s.completedAt = new Date().toISOString();
+  if (win && !s.badges.includes('擊敗浪費怪獸')) s.badges.push('擊敗浪費怪獸');
+  touch(s, '結案');
+  const causes = s.cannotJudge ? '證據不足無法判定' : (s.causes.join('、') || s.culprit);
+  return msg(`${win ? '浪費怪獸倒下，逃出成功' : '未破案，浪費怪獸還在，但拿到下一輪線索'}\n結局，${s.ending}\n每人可食剩食 ${fmt(before)}公斤變${fmt(after)}公斤，液體湯醬和不可食骨頭果皮分帳不混算\n飽足感${s.satiety}，第二次意願${s.replayWillingness}，本組完成率5/5站\n承諾做法 ${s.commitment}\n徽章 ${s.badges.join('、')}\n\n偵探結案卡\n${s.group}真兇分類${s.culprit}，多重真兇${causes}，下次改${s.commitment}，${win ? '公斤下降且沒人餓肚子，結案' : '下一輪換做法再試，這不是失敗，是下一條線索，請打失敗原因加一句，例失敗原因份量沒改到'}`,
+    win ? ['碳帳本', '重新開始'] : ['碳帳本', '失敗原因', '重新開始']);
 }
 function acceptWeighing(s, parsed, stage) {
   if (stage === 'next') {
@@ -158,21 +215,19 @@ function acceptWeighing(s, parsed, stage) {
     s.nextMenu = parsed.menu; s.nextDate = parsed.date; s.nextSource = parsed.source;
     const before = edibleTotal(s.weighing) / s.people;
     const after = edibleTotal(parsed.kg) / parsed.people;
-    const win = after < before;
-    s.state = 'done'; if (win) s.badges.push('擊敗浪費怪獸');
+    s.state = 'satiety';
     touch(s, '下一餐再秤');
-    return msg(`${win ? '浪費怪獸倒下，逃出成功' : '未破案，浪費怪獸還在，但拿到下一輪線索'}\n每人能吃的剩食 ${fmt(before)}公斤變${fmt(after)}公斤\n承諾做法 ${s.commitment}\n徽章 ${s.badges.join('、')}\n\n偵探結案卡\n${s.group}真兇${s.culprit}，下次改${s.commitment}，${win ? '公斤下降結案' : '公斤沒降，下一輪換做法再試，這不是失敗，是下一條線索，請打失敗原因加一句，例失敗原因份量沒改到'}`,
-      win ? ['碳帳本', '重新開始'] : ['碳帳本', '失敗原因', '重新開始']);
+    return msg(`下一餐秤完了，每人可食剩食 ${fmt(before)}公斤變${fmt(after)}公斤\n${accountText(parsed.kg, parsed.people)}\n先回答飽足感，剩食變少但吃不飽不能算成功，大家吃得怎麼樣`, SATIETY);
   }
   s.weighing = parsed.kg; s.weighingGrams = parsed.grams; s.people = parsed.people; s.supplyKg = parsed.supplyKg; s.menu = parsed.menu; s.date = parsed.date; s.source = parsed.source;
   const order = sortedEdible(parsed.kg);
   const maxGrams = Math.max(...EDIBLE.map(c => parsed.grams[c]));
   s.culprits = EDIBLE.filter(c => parsed.grams[c] === maxGrams);
-  s.culprit = s.culprits.join('、'); s.state = 'answer'; if (!s.badges.includes('秤重解鎖')) s.badges.push('秤重解鎖');
+  s.culprit = s.culprits.join('、'); s.state = 'answer'; s.answerRound = 1; s.causes = []; s.evidence = []; s.cannotJudge = false; if (!s.badges.includes('秤重解鎖')) s.badges.push('秤重解鎖');
   touch(s, '輸入秤重');
   const hit = s.culprits.includes(s.vote);
   const tie = s.culprits.length > 1;
-  return msg(`秤重密室解鎖，排序密碼 ${order.join('大於')}\n${tie ? `真兇並列，${s.culprit}同為${fmt(parsed.kg[s.culprits[0]])}公斤，重量相同不硬分高下` : `真兇分類是${s.culprit}，${fmt(parsed.kg[s.culprit])}公斤`}，真兇通常不只一個原因\n來源${s.source}\n你投${s.vote}，${hit ? '猜中了' : '猜錯了，這就是落差'}\n能吃的剩食 ${fmt(edibleTotal(parsed.kg))}公斤，每人${fmt(edibleTotal(parsed.kg) / parsed.people)}公斤，骨頭果皮 ${fmt(parsed.kg['骨頭果皮'])}公斤不算浪費\n\nAI追問，${hit ? '你猜中了，證據是哪一欄，公斤是多少' : `你以為${s.vote}剩最多，秤出來卻是${s.culprit}最高，你的理由能解釋這個落差嗎`}\n${s.event}，這件事有沒有影響結果，直接打一句回答`);
+  return roundPrompt(s, `秤重密室解鎖，可食排序密碼 ${order.join('大於')}\n${tie ? `真兇並列，${s.culprit}同為${fmt(parsed.kg[s.culprits[0]])}公斤，重量相同不硬分高下` : `真兇分類是${s.culprit}，${fmt(parsed.kg[s.culprit])}公斤`}，真兇通常不只一個原因，後面選多重真兇\n來源${s.source}，菜單${s.menu}\n你投${s.vote}，${hit ? '猜中了' : '猜錯了，這就是落差'}\n${accountText(parsed.kg, parsed.people)}`);
 }
 function submitWeighing(s, text, stage) {
   const parsed = parseWeighing(text);
@@ -216,7 +271,7 @@ function startWeighing(s,stage,intro){
  // 下一餐沿用上一餐人數、供餐量、菜單、來源當預設，日期預設今天，最後確認可改
  s.weighDraft=stage==='next'&&s.people
   ?{people:s.people,supplyKg:s.supplyKg,menu:s.menu,source:s.source,date:todayTaipei()}
-  :{...WEIGH_DEFAULTS,date:todayTaipei()};
+  :{...WEIGH_DEFAULTS,menu:s.menu||WEIGH_DEFAULTS.menu,date:todayTaipei()};
  return stepPrompt(s,intro);
 }
 function finishWizard(s){
@@ -322,7 +377,7 @@ function handle(s, rawText, rng = Math.random) {
   if (text === '紙本代輸入' || text === '代輸入模式') {
     s.mode = 'paper'; touch(s, '開啟紙本代輸入');
     if (s.state === 'idle' || s.state === 'done') {
-      Object.assign(s, newSession(), { mode: 'paper', classCode: s.classCode, state: 'choose_group' });
+      Object.assign(s, newSession(), { mode: 'paper', classCode: s.classCode, state: 'choose_group', startedAt: new Date().toISOString() });
       return msg('紙本代輸入模式，學生用紙本角色卡玩，組長或老師在這裡代輸入，資料會同步進教師儀表板\n先選組別', ['第1組', '第2組', '第3組', '第4組', '第5組', '第6組']);
     }
     return msg(`已切換紙本代輸入模式，後面輸入的資料會標記代輸入\n${progressText(s)}`, ['繼續解謎', '碳帳本']);
@@ -342,7 +397,7 @@ function handle(s, rawText, rng = Math.random) {
       return msg(`你已經在冒險中了，進度有記住，不用重來\n${progressText(s)}`, ['繼續解謎', '重新開始']);
     }
     const mode = s.mode, classCode = s.classCode;
-    Object.assign(s, newSession(), { mode, classCode, state: 'choose_group' });
+    Object.assign(s, newSession(), { mode, classCode, state: 'choose_group', startedAt: new Date().toISOString() });
     return msg('第一站餐廳門口，先選組別', ['第1組', '第2組', '第3組', '第4組', '第5組', '第6組']);
   }
   if (text === '輸入秤重') {
@@ -390,8 +445,9 @@ function handle(s, rawText, rng = Math.random) {
     case 'choose_role_more': {
       if (text === '完成選角') {
         s.event = EVENTS[Math.floor(rng() * EVENTS.length)];
-        s.state = 'vote'; touch(s, '完成選角');
-        return msg(`${s.event}\n\n第二站廚房後場，投票，你覺得哪一類剩最多`, EDIBLE);
+        s.state = 'vote'; if (!s.menu) s.menu = '雞腿飯'; s.menuClue = MENU_CLUES[s.menu] || `今日菜單線索，${s.menu}，先看菜單再投票`;
+        touch(s, '完成選角');
+        return msg(`${s.event}\n\n第二站廚房後場，先看菜單線索再投票\n${s.menuClue}\n菜單不對先點菜單按鈕換，看完再投哪一類可食剩食剩最多`, [...EDIBLE, '菜單雞腿飯', '菜單排骨飯', '菜單素食餐']);
       }
       if (!ROLES[text] || s.roles.includes(text)) {
         const rest = Object.keys(ROLES).filter(r => !s.roles.includes(r));
@@ -404,23 +460,54 @@ function handle(s, rawText, rng = Math.random) {
       return msg(`已兼任${text}，現在是${s.role}\n線索，${ROLES[text].clue}\n${ROLES[text].secret}`, [...rest, '完成選角']);
     }
     case 'vote': {
+      const menuPick = text.match(/^菜單(.+)$/);
+      if (menuPick && MENU_CLUES[menuPick[1]]) {
+        s.menu = menuPick[1]; s.menuClue = MENU_CLUES[s.menu]; touch(s, '菜單線索');
+        return msg(`${s.menuClue}\n看完菜單再投票，哪一類可食剩食剩最多`, [...EDIBLE, '菜單雞腿飯', '菜單排骨飯', '菜單素食餐']);
+      }
       const vote = CATEGORY_ALIASES[text] || text;
-      if (!EDIBLE.includes(vote)) return msg('請投票選一類能吃的剩食，飯麵、肉蛋、蔬菜水果或湯醬', EDIBLE);
+      if (!EDIBLE.includes(vote)) return msg('請先看菜單線索，再投票選一類可食剩食，飯麵、肉蛋或蔬菜水果，湯醬是液體帳不參加投票', [...EDIBLE, '菜單雞腿飯', '菜單排骨飯', '菜單素食餐']);
       s.vote = vote; s.state = 'weighing'; s.badges.push('完成預測'); touch(s, '投票預測');
       return startWeighing(s,'first',`你投${vote}最可疑，記住了，吃完去秤，一步一步填`);
     }
     case 'weighing':
       return handleWeighStep(s, text);
     case 'answer': {
-      if (text.length < 4) return msg('再多寫一點，要引用公斤或事件證據，不要只寫口號');
-      s.answers.push(text); s.state = 'commitment'; s.badges.push('完成推理'); touch(s, '回答追問');
-      return msg(`推理寫進碳帳本了\n第四站決策大廳，真兇是${s.culprit}，下次份量怎麼改，選一個全組做得到的`, ACTIONS);
+      const cannot = text === '證據不足無法判定' || text === '無法判定';
+      if (s.answerRound === 3 && !cannot && text !== '選好了') {
+        if (!CAUSES.includes(text)) return roundPrompt(s, '點原因按鈕選多重真兇，或選證據不足無法判定');
+        if (!s.causes.includes(text)) s.causes.push(text);
+        touch(s, '多重真兇');
+        return roundPrompt(s, `已選${s.causes.join('、')}`);
+      }
+      if (s.answerRound === 3 && text === '選好了' && !s.causes.length && !s.cannotJudge) {
+        return roundPrompt(s, '先選至少一個原因，或選證據不足無法判定');
+      }
+      if (!cannot && text !== '選好了' && text.length < 2) return roundPrompt(s, '點按鈕或打一句，不要只寫口號');
+      if (cannot) { s.cannotJudge = true; s.causes = []; }
+      if (text !== '選好了') s.answers.push(`第${s.answerRound}輪，${text}`);
+      if (s.answerRound === 2 && !cannot) s.evidence.push(text);
+      touch(s, `AI追問第${s.answerRound}輪`);
+      if (s.answerRound < 3) { s.answerRound++; return roundPrompt(s); }
+      s.state = 'commitment'; if (!s.badges.includes('完成推理')) s.badges.push('完成推理');
+      const causes = s.cannotJudge ? '證據不足無法判定，先選保守做法下一餐再查' : `多重真兇，${s.causes.join('、')}`;
+      return msg(`三輪追問結束，推理寫進碳帳本了\n第四站決策大廳，真兇分類是${s.culprit}，${causes}\n下次份量怎麼改，選一個全組做得到又不會讓人吃不飽的`, ACTIONS);
+    }
+    case 'satiety': {
+      if (!SATIETY.includes(text)) return msg('點飽足感按鈕，大家吃得怎麼樣', SATIETY);
+      s.satiety = text; s.state = 'replay'; touch(s, '飽足感');
+      return msg(`飽足感記下了，${text}\n最後一題，第二次意願，下次還想再玩一次嗎`, REPLAY);
+    }
+    case 'replay': {
+      if (!REPLAY.includes(text)) return msg('點第二次意願按鈕，下次還想再玩嗎', REPLAY);
+      s.replayWillingness = text; touch(s, '第二次意願');
+      return finalize(s);
     }
     case 'commitment': {
       const action = { '小份主食': '小份飯麵', '蔬菜小份': '蔬菜水果小份' }[text] || text;
       if (!ACTIONS.includes(action)) return msg('請點一個份量做法', ACTIONS);
       s.commitment = action; s.state = 'await_next'; s.badges.push('拿到承諾卡'); touch(s, '承諾卡');
-      return msg(`承諾卡\n${s.group} ${s.role}\n真兇分類 ${s.culprit}\n下次改 ${action}\n下一餐再秤，公斤有降才打得贏浪費怪獸\n\n到下一餐時點下一餐再秤`, ['碳帳本', '下一餐再秤', '我的線索']);
+      return msg(`承諾卡\n${s.group} ${s.role}\n真兇分類 ${s.culprit}\n多重真兇 ${s.cannotJudge ? '證據不足無法判定' : s.causes.join('、')}\n下次改 ${action}\n下一餐再秤，每人可食公斤有降又沒人吃不飽才打得贏浪費怪獸\n\n到下一餐時點下一餐再秤`, ['碳帳本', '下一餐再秤', '我的線索']);
     }
     case 'next_weighing':
       return handleWeighStep(s, text);
@@ -431,5 +518,5 @@ function handle(s, rawText, rng = Math.random) {
   }
 }
 
-module.exports = { ROLES, CATEGORIES, EDIBLE, CATEGORY_ALIASES, EVENTS, STATIONS, ACTIONS, WEIGH_FORMAT, SOURCES, classSessions, newSession, handle,
-  parseWeighing, validateWeighing, WEIGH_STEPS, WEIGH_DEFAULTS, CONFIRM_BUTTONS, todayTaipei, sortedEdible, edibleTotal, ledger, progressText, pendingTask, help };
+module.exports = { ROLES, CATEGORIES, EDIBLE, LIQUID, INEDIBLE, MENU_CLUES, ROUND1_REASONS, ROUND2_EVIDENCE, CAUSES, SATIETY, REPLAY, CATEGORY_ALIASES, EVENTS, STATIONS, ACTIONS, WEIGH_FORMAT, SOURCES, classSessions, newSession, handle,
+  parseWeighing, validateWeighing, WEIGH_STEPS, WEIGH_DEFAULTS, CONFIRM_BUTTONS, todayTaipei, sortedEdible, edibleTotal, accountTotals, ledger, progressText, pendingTask, help };
