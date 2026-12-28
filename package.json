@@ -1,1 +1,1 @@
-{"description":"一餐碳帳本剩食偵探 LINE 機器人，劇本殺加密室解謎加剩食秤重","engines":{"node":">=18"},"main":"server.js","name":"meal-carbon-line-bot","private":true,"scripts":{"start":"node server.js","test":"node test/game.test.js"},"version":"1.0.0"}
+{"description": "FOODWISE一餐碳帳本剩食偵探2.0 LINE機器人，餐前餐後拍照、自評原因、AI教練情境挑戰、個人碳帳本", "engines": {"node": ">=18"}, "main": "server.js", "name": "meal-carbon-line-bot", "private": true, "scripts": {"start": "node server.js", "test": "node test/game.test.js"}, "version": "2.0.0"}
