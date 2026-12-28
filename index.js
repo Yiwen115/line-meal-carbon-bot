@@ -33,7 +33,8 @@ app.post('/webhook',express.raw({type:'*/*'}),async(req,res)=>{
 });
 const port=process.env.PORT||3000;
 app.listen(port,()=>console.log('listening on '+port));
-const fs=require('fs');const sharp=require('sharp');
-async function png(res,file){try{const buf=await sharp(fs.readFileSync(file)).png().toBuffer();res.type('png').send(buf);}catch(e){res.status(500).send(String(e));}}
-app.get('/richmenu.png',(req,res)=>png(res,'richmenu.svg'));
-app.get('/avatar.png',(req,res)=>png(res,'avatar.svg'));
+const path=require('path');const {Resvg}=require('@resvg/resvg-js');
+function png2(res,file){try{const dir='node_modules/@fontsource/noto-sans-tc/files';const fonts=fs.readdirSync(dir).filter(f=>f.includes('-900-normal.woff2')).map(f=>path.join(dir,f));const svg=fs.readFileSync(file,'utf8');const r=new Resvg(svg,{font:{fontFiles:fonts,loadSystemFonts:false,defaultFontFamily:'Noto Sans TC'}});res.type('png').send(r.render().asPng());}catch(e){res.status(500).send(String(e&&e.stack||e));}}
+app.get('/richmenu2.png',(req,res)=>png2(res,'richmenu.svg'));
+app.get('/avatar2.png',(req,res)=>png2(res,'avatar.svg'));
+const fs=require('fs');
