@@ -44,3 +44,6 @@ app.get('/avatar3.png',(req,res)=>png3(res,'avatar.svg'));
 function png4(res,file){try{const dir='node_modules/@fontsource/noto-sans-tc/files';const fonts=fs.readdirSync(dir).filter(f=>f.endsWith('-900-normal.woff')).map(f=>path.join(dir,f));let svg=fs.readFileSync(file,'utf8');const r=new Resvg(svg,{font:{fontFiles:fonts,loadSystemFonts:false,defaultFontFamily:'Noto Sans TC'}});res.type('png').send(r.render().asPng());}catch(e){res.status(500).send(String(e&&e.stack||e));}}
 app.get('/richmenu4.png',(req,res)=>png4(res,'richmenu.svg'));
 app.get('/avatar4.png',(req,res)=>png4(res,'avatar.svg'));
+function png5(res,file){try{const svg=fs.readFileSync(file,'utf8');const r=new Resvg(svg,{font:{fontFiles:['NotoSansTC.ttf'],loadSystemFonts:false,defaultFontFamily:'Noto Sans TC'}});res.type('png').send(r.render().asPng());}catch(e){res.status(500).send(String(e&&e.stack||e));}}
+app.get('/richmenu5.png',(req,res)=>png5(res,'richmenu.svg'));
+app.get('/avatar5.png',(req,res)=>png5(res,'avatar.svg'));
