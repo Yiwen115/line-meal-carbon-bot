@@ -1,4 +1,5 @@
 'use strict';
+const { predictNextMeal, evaluatePrediction, predictionText, plansText } = require('./prediction');
 
 const ROLES = {
   '廚師': { clue: '你知道今天備餐量比平常多，廚房怕不夠吃', secret: '秘密任務，只能暗示不能直說，你懷疑飯麵份量固定太大', hint: '我只說一句，今天鍋子裡的量好像沒有跟人數一起變' },
@@ -46,7 +47,8 @@ function newSession() {
     pendingWeighing: null, pendingStage: null, weighDraft: null, weighStep: 0, weighStage: 'first', qualityIssues: [], audit: [], updatedAt: null,
     manualTakeover: false, takeoverReason: null, awaitingTakeoverReason: false, failureReason: null,
     menuClue: null, answerRound: 0, causes: [], evidence: [], cannotJudge: false,
-    satiety: null, replayWillingness: null, startedAt: null, completedAt: null, ending: null };
+    satiety: null, replayWillingness: null, startedAt: null, completedAt: null, ending: null,
+    mealHistory: [], prediction: null, predictionEvaluation: null, selectedPlan: null };
 }
 function qr(items) { return items.map(t => ({ type: 'action', action: { type: 'message', label: t.slice(0, 20), text: t } })); }
 function msg(text, items) {
@@ -160,6 +162,27 @@ function resumePrompt(s) {
   }[s.state] || ['輸入秤重', '我的線索', '碳帳本', '下一餐再秤'];
   return msg(`${progressText(s)}\n\n接著做這一站，不用從頭開始`, buttons);
 }
+function mealRecord(s, stage) {
+  return stage === 'next'
+    ? { date: s.nextDate, menu: s.nextMenu, source: s.nextSource, people: s.nextPeople, supplyKg: s.nextSupplyKg, kg: s.nextWeighing, satiety: s.satiety }
+    : { date: s.date, menu: s.menu, source: s.source, people: s.people, supplyKg: s.supplyKg, kg: s.weighing };
+}
+function ensurePrediction(s, demoOnly = false) {
+  const history = demoOnly ? [] : (s.mealHistory || []);
+  s.prediction = predictNextMeal(history, {
+    menu: s.nextMenu || s.menu || '雞腿飯',
+    people: s.nextPeople || s.people || 30,
+    supplyKg: s.nextSupplyKg || s.supplyKg || 18,
+  });
+  return s.prediction;
+}
+function predictionSummary(s) {
+  if (!s.prediction) return '';
+  const p = s.prediction;
+  const bt = p.backtest && p.backtest.testCount ? `，回測MAE歷史平均${p.backtest.baselineMaeKg.toFixed(2)}公斤、AI${p.backtest.modelMaeKg.toFixed(2)}公斤` : '，回測MAE資料不足';
+  const ev = s.predictionEvaluation ? `\n預測驗證，實際可食${s.predictionEvaluation.actualEdibleKg.toFixed(2)}公斤，歷史平均誤差${s.predictionEvaluation.baselineAbsoluteErrorKg.toFixed(2)}公斤，AI誤差${s.predictionEvaluation.modelAbsoluteErrorKg.toFixed(2)}公斤` : '';
+  return `\nAI預測下一餐，${p.dataLabel}，資料${p.dataCount}餐，信心${p.confidence.level}，歷史平均可食${p.baseline.edibleKg.toFixed(2)}公斤，AI預測${p.model.edibleKg.toFixed(2)}公斤${bt}${s.selectedPlan ? `，已選${s.selectedPlan}方案` : ''}${ev}`;
+}
 function ledger(s) {
   if (!s.weighing) return `碳帳本還沒有秤重\n${progressText(s)}`;
   const kg = s.weighing, order = sortedEdible(kg);
@@ -167,7 +190,7 @@ function ledger(s) {
   const next = s.nextWeighing ? `\n下一餐每人可食剩食 ${fmt(edibleTotal(s.nextWeighing) / s.nextPeople)}公斤，液體湯醬${fmt(s.nextWeighing['湯醬'])}公斤另記，不可食骨頭果皮${fmt(s.nextWeighing['骨頭果皮'])}公斤另記` : '';
   const causes = s.cannotJudge ? '證據不足無法判定，案件繼續調查' : (s.causes.length ? `多重真兇，${s.causes.join('、')}` : '');
   const extra = [s.satiety ? `飽足感${s.satiety}` : '', s.replayWillingness ? `第二次意願${s.replayWillingness}` : '', s.ending ? `結局${s.ending}` : ''].filter(Boolean).join('，');
-  return `一餐碳帳本三欄帳\n${s.group || ''} ${s.date || ''} ${s.menu || ''} 人數${s.people} 供餐量${s.supplyKg}公斤\n\n秤到多少公斤\n${lines}\n${accountText(kg, s.people)}${next}\n可食排序密碼 ${order.join('大於')}\n\n為什麼剩\n${[causes, s.answers.join('，')].filter(Boolean).join('，') || '還沒推理，第三站回答追問後會寫進來'}${extra ? '\n' + extra : ''}\n\n下次改多少\n${s.commitment ? s.commitment : '還沒定案，第四站選份量做法後會寫進來'}\n\n${pendingTask(s)}\n碳排只在有可靠係數來源時以教學估算區間換算，沒來源只寫公斤`;
+  return `一餐碳帳本三欄帳\n${s.group || ''} ${s.date || ''} ${s.menu || ''} 人數${s.people} 供餐量${s.supplyKg}公斤\n\n秤到多少公斤\n${lines}\n${accountText(kg, s.people)}${next}\n可食排序密碼 ${order.join('大於')}\n\n為什麼剩\n${[causes, s.answers.join('，')].filter(Boolean).join('，') || '還沒推理，第三站回答追問後會寫進來'}${extra ? '\n' + extra : ''}\n\n下次改多少\n${s.commitment ? s.commitment : '還沒定案，第四站選份量做法後會寫進來'}\n\n${pendingTask(s)}${predictionSummary(s)}\n碳排只在有可靠係數來源時以教學估算區間換算，沒來源只寫公斤`;
 }
 function clueText(s) {
   if (!s.role) return `還沒選角色，先點開始解謎選組別和角色\n${progressText(s)}`;
@@ -175,8 +198,8 @@ function clueText(s) {
   return `我的線索\n組別 ${s.group}\n角色 ${roles.join('兼')}\n${roles.map(r => `線索，${ROLES[r].clue}`).join('\n')}\n${s.secret}\n暗示句，${roles.map(r => ROLES[r].hint).join('，')}\n${s.event ? s.event + '\n' : ''}${progressText(s)}`;
 }
 function help() {
-  return msg('歡迎來到一餐碳帳本剩食偵探，五站大冒險\n\n點開始解謎，選組別和角色\n先看今日菜單線索，再投票猜哪一類可食剩食剩最多，飯麵、肉蛋、蔬菜水果\n吃完一步一步秤5類，飯麵放飯和麵，肉蛋放肉和蛋，蔬菜水果放菜和水果，湯醬是液體帳先瀝乾分開算，骨頭果皮是不可食帳放不能吃的，骨頭果皮不算浪費\n秤完公布多重真兇，AI只追問3輪，每輪給新線索，證據不足可以選無法判定，選份量做法拿承諾卡，下一餐再秤並回答飽足感和第二次意願\n沒手機的組別由組長或老師打紙本代輸入\n\n圖文選單是快捷入口，不是跳關按鈕，還沒到那一站會提醒你先完成目前任務',
-    ['開始解謎', '輸入秤重', '我的線索', '碳帳本', '下一餐再秤']);
+  return msg('歡迎來到一餐碳帳本剩食偵探，五站大冒險\n\n點開始解謎，選組別和角色\n先看今日菜單線索，再投票猜哪一類可食剩食剩最多，飯麵、肉蛋、蔬菜水果\n吃完一步一步秤5類，飯麵放飯和麵，肉蛋放肉和蛋，蔬菜水果放菜和水果，湯醬是液體帳先瀝乾分開算，骨頭果皮是不可食帳放不能吃的，骨頭果皮不算浪費\n秤完公布多重真兇，AI只追問3輪，每輪給新線索，證據不足可以選無法判定，選份量做法拿承諾卡，打AI預測下一餐看歷史平均基準、預測區間、資料筆數與信心，打低碳三方案比較A原菜單、B惜食改善、C低碳菜單，示範資料會明標示範，下一餐再秤並回答飽足感和第二次意願\n沒手機的組別由組長或老師打紙本代輸入\n\n圖文選單是快捷入口，不是跳關按鈕，還沒到那一站會提醒你先完成目前任務',
+    ['開始解謎', '輸入秤重', '我的線索', '碳帳本', '下一餐再秤', 'AI預測下一餐', '低碳三方案']);
 }
 function gate(s, need) {
   return msg(`還不能跳關，${need}\n${progressText(s)}`, ['繼續解謎', '我的線索', '碳帳本']);
@@ -206,8 +229,8 @@ function finalize(s) {
   if (win && !s.badges.includes('擊敗浪費怪獸')) s.badges.push('擊敗浪費怪獸');
   touch(s, '結案');
   const causes = s.cannotJudge ? '證據不足無法判定' : (s.causes.join('、') || s.culprit);
-  return msg(`${win ? '浪費怪獸倒下，逃出成功' : '未破案，浪費怪獸還在，但拿到下一輪線索'}\n結局，${s.ending}\n每人可食剩食 ${fmt(before)}公斤變${fmt(after)}公斤，液體湯醬和不可食骨頭果皮分帳不混算\n飽足感${s.satiety}，第二次意願${s.replayWillingness}，本組完成率5/5站\n承諾做法 ${s.commitment}\n徽章 ${s.badges.join('、')}\n\n偵探結案卡\n${s.group}真兇分類${s.culprit}，多重真兇${causes}，下次改${s.commitment}，${win ? '公斤下降且沒人餓肚子，結案' : '下一輪換做法再試，這不是失敗，是下一條線索，請打失敗原因加一句，例失敗原因份量沒改到'}`,
-    win ? ['碳帳本', '重新開始'] : ['碳帳本', '失敗原因', '重新開始']);
+  return msg(`${win ? '浪費怪獸倒下，逃出成功' : '未破案，浪費怪獸還在，但拿到下一輪線索'}\n結局，${s.ending}\n每人可食剩食 ${fmt(before)}公斤變${fmt(after)}公斤，液體湯醬和不可食骨頭果皮分帳不混算\n飽足感${s.satiety}，第二次意願${s.replayWillingness}，本組完成率5/5站\n承諾做法 ${s.commitment}${predictionSummary(s)}\n徽章 ${s.badges.join('、')}\n\n偵探結案卡\n${s.group}真兇分類${s.culprit}，多重真兇${causes}，下次改${s.commitment}，${win ? '公斤下降且沒人餓肚子，結案' : '下一輪換做法再試，這不是失敗，是下一條線索，請打失敗原因加一句，例失敗原因份量沒改到'}`,
+    win ? ['碳帳本', 'AI預測下一餐', '低碳三方案', '重新開始'] : ['碳帳本', '失敗原因', 'AI預測下一餐', '重新開始']);
 }
 function acceptWeighing(s, parsed, stage) {
   if (stage === 'next') {
@@ -215,11 +238,16 @@ function acceptWeighing(s, parsed, stage) {
     s.nextMenu = parsed.menu; s.nextDate = parsed.date; s.nextSource = parsed.source;
     const before = edibleTotal(s.weighing) / s.people;
     const after = edibleTotal(parsed.kg) / parsed.people;
+    if (s.prediction && !s.prediction.demo) s.predictionEvaluation = evaluatePrediction(s.prediction, mealRecord(s, 'next'));
+    if (!Array.isArray(s.mealHistory)) s.mealHistory = [];
+    s.mealHistory.push(mealRecord(s, 'next'));
     s.state = 'satiety';
     touch(s, '下一餐再秤');
-    return msg(`下一餐秤完了，每人可食剩食 ${fmt(before)}公斤變${fmt(after)}公斤\n${accountText(parsed.kg, parsed.people)}\n先回答飽足感，剩食變少但吃不飽不能算成功，大家吃得怎麼樣`, SATIETY);
+    return msg(`下一餐秤完了，每人可食剩食 ${fmt(before)}公斤變${fmt(after)}公斤\n${accountText(parsed.kg, parsed.people)}\n先回答飽足感，剩食變少但吃不飽不能算成功，大家吃得怎麼樣${s.predictionEvaluation ? `\n預測驗證，實際可食${s.predictionEvaluation.actualEdibleKg.toFixed(2)}公斤，歷史平均誤差${s.predictionEvaluation.baselineAbsoluteErrorKg.toFixed(2)}公斤，AI誤差${s.predictionEvaluation.modelAbsoluteErrorKg.toFixed(2)}公斤，單餐不能證明模型普遍較好` : ''}`, SATIETY);
   }
   s.weighing = parsed.kg; s.weighingGrams = parsed.grams; s.people = parsed.people; s.supplyKg = parsed.supplyKg; s.menu = parsed.menu; s.date = parsed.date; s.source = parsed.source;
+  if (!Array.isArray(s.mealHistory)) s.mealHistory = [];
+  s.mealHistory.push(mealRecord(s, 'first'));
   const order = sortedEdible(parsed.kg);
   const maxGrams = Math.max(...EDIBLE.map(c => parsed.grams[c]));
   s.culprits = EDIBLE.filter(c => parsed.grams[c] === maxGrams);
@@ -333,7 +361,7 @@ function handleWeighStep(s,text){
 function handle(s, rawText, rng = Math.random) {
   const text = String(rawText || '').trim();
   if (text === '重新開始') {
-    const mode = s.mode, classCode = s.classCode; Object.assign(s, newSession(), { mode, classCode });
+    const mode = s.mode, classCode = s.classCode, mealHistory = s.mealHistory || []; Object.assign(s, newSession(), { mode, classCode, mealHistory });
     return msg('已重新開始，點開始解謎進入第一站餐廳門口', ['開始解謎']);
   }
   if (text === '使用說明' || text === '說明') return help();
@@ -377,7 +405,7 @@ function handle(s, rawText, rng = Math.random) {
   if (text === '紙本代輸入' || text === '代輸入模式') {
     s.mode = 'paper'; touch(s, '開啟紙本代輸入');
     if (s.state === 'idle' || s.state === 'done') {
-      Object.assign(s, newSession(), { mode: 'paper', classCode: s.classCode, state: 'choose_group', startedAt: new Date().toISOString() });
+      Object.assign(s, newSession(), { mode: 'paper', classCode: s.classCode, mealHistory: s.mealHistory || [], state: 'choose_group', startedAt: new Date().toISOString() });
       return msg('紙本代輸入模式，學生用紙本角色卡玩，組長或老師在這裡代輸入，資料會同步進教師儀表板\n先選組別', ['第1組', '第2組', '第3組', '第4組', '第5組', '第6組']);
     }
     return msg(`已切換紙本代輸入模式，後面輸入的資料會標記代輸入\n${progressText(s)}`, ['繼續解謎', '碳帳本']);
@@ -391,13 +419,30 @@ function handle(s, rawText, rng = Math.random) {
     return resumePrompt(s);
   }
   if (text === '我的線索') return msg(clueText(s), ['繼續解謎', '輸入秤重', '碳帳本']);
-  if (text === '碳帳本') return msg(ledger(s), ['繼續解謎', '輸入秤重', '下一餐再秤']);
+  if (text === '碳帳本') return msg(ledger(s), ['繼續解謎', '輸入秤重', '下一餐再秤', 'AI預測下一餐', '低碳三方案']);
+  if (text === 'AI預測下一餐' || text === '預測下一餐' || text === 'AI預測示範') {
+    const p = ensurePrediction(s, text === 'AI預測示範');
+    touch(s, 'AI預測下一餐');
+    return msg(predictionText(p), ['低碳三方案', '碳帳本', '繼續解謎']);
+  }
+  if (text === '低碳三方案' || text === '三方案') {
+    const p = s.prediction || ensurePrediction(s);
+    touch(s, '低碳三方案');
+    return msg(plansText(p), ['選A方案', '選B方案', '選C方案', 'AI預測下一餐', '碳帳本']);
+  }
+  const planMatch = text.match(/^選([ABC])方案$/);
+  if (planMatch) {
+    if (!s.prediction) ensurePrediction(s);
+    s.selectedPlan = planMatch[1]; touch(s, '選低碳方案');
+    const plan = s.prediction.plans.find(x => x.id === s.selectedPlan);
+    return msg(`已選${plan.id} ${plan.name}，${plan.action}\n預估可食剩食${plan.predictedEdibleKg.toFixed(2)}公斤，${plan.assumptionLabel}\n下一餐實際執行後再秤，才知道有沒有效`, ['下一餐再秤', '碳帳本', '低碳三方案']);
+  }
   if (text === '開始解謎') {
     if (s.state !== 'idle' && s.state !== 'done') {
       return msg(`你已經在冒險中了，進度有記住，不用重來\n${progressText(s)}`, ['繼續解謎', '重新開始']);
     }
-    const mode = s.mode, classCode = s.classCode;
-    Object.assign(s, newSession(), { mode, classCode, state: 'choose_group', startedAt: new Date().toISOString() });
+    const mode = s.mode, classCode = s.classCode, mealHistory = s.mealHistory || [];
+    Object.assign(s, newSession(), { mode, classCode, mealHistory, state: 'choose_group', startedAt: new Date().toISOString() });
     return msg('第一站餐廳門口，先選組別', ['第1組', '第2組', '第3組', '第4組', '第5組', '第6組']);
   }
   if (text === '輸入秤重') {
@@ -506,8 +551,8 @@ function handle(s, rawText, rng = Math.random) {
     case 'commitment': {
       const action = { '小份主食': '小份飯麵', '蔬菜小份': '蔬菜水果小份' }[text] || text;
       if (!ACTIONS.includes(action)) return msg('請點一個份量做法', ACTIONS);
-      s.commitment = action; s.state = 'await_next'; s.badges.push('拿到承諾卡'); touch(s, '承諾卡');
-      return msg(`承諾卡\n${s.group} ${s.role}\n真兇分類 ${s.culprit}\n多重真兇 ${s.cannotJudge ? '證據不足無法判定' : s.causes.join('、')}\n下次改 ${action}\n下一餐再秤，每人可食公斤有降又沒人吃不飽才打得贏浪費怪獸\n\n到下一餐時點下一餐再秤`, ['碳帳本', '下一餐再秤', '我的線索']);
+      s.commitment = action; s.state = 'await_next'; s.badges.push('拿到承諾卡'); ensurePrediction(s); touch(s, '承諾卡');
+      return msg(`承諾卡\n${s.group} ${s.role}\n真兇分類 ${s.culprit}\n多重真兇 ${s.cannotJudge ? '證據不足無法判定' : s.causes.join('、')}\n下次改 ${action}\n下一餐再秤，每人可食公斤有降又沒人吃不飽才打得贏浪費怪獸${predictionSummary(s)}\n\n到下一餐時點下一餐再秤，也可以先看低碳三方案`, ['碳帳本', '下一餐再秤', 'AI預測下一餐', '低碳三方案']);
     }
     case 'next_weighing':
       return handleWeighStep(s, text);
@@ -519,4 +564,4 @@ function handle(s, rawText, rng = Math.random) {
 }
 
 module.exports = { ROLES, CATEGORIES, EDIBLE, LIQUID, INEDIBLE, MENU_CLUES, ROUND1_REASONS, ROUND2_EVIDENCE, CAUSES, SATIETY, REPLAY, CATEGORY_ALIASES, EVENTS, STATIONS, ACTIONS, WEIGH_FORMAT, SOURCES, classSessions, newSession, handle,
-  parseWeighing, validateWeighing, WEIGH_STEPS, WEIGH_DEFAULTS, CONFIRM_BUTTONS, todayTaipei, sortedEdible, edibleTotal, accountTotals, ledger, progressText, pendingTask, help };
+  parseWeighing, validateWeighing, ensurePrediction, predictionSummary, mealRecord, WEIGH_STEPS, WEIGH_DEFAULTS, CONFIRM_BUTTONS, todayTaipei, sortedEdible, edibleTotal, accountTotals, ledger, progressText, pendingTask, help };

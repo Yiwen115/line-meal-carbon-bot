@@ -78,7 +78,7 @@ const server = http.createServer((req, res) => {
         } else if (event.type === 'message' && event.message.type === 'text') {
           // 群組平常安靜，只回圖文選單指令、流程中的回答，或被點名時
           const text = event.message.text.trim();
-          const commands = ['開始解謎', '輸入秤重', '我的線索', '碳帳本', '下一餐再秤', '使用說明', '說明', '重新開始', '繼續解謎', '目前進度', '紙本代輸入', '代輸入模式', '結束代輸入', 'LINE模式', '確認無誤', '重新輸入', '建立場次', '教師建立場次', '教師接手', '人工接手', '結束接手', '完成選角', '失敗原因'];
+          const commands = ['開始解謎', '輸入秤重', '我的線索', '碳帳本', '下一餐再秤', '使用說明', '說明', '重新開始', '繼續解謎', '目前進度', '紙本代輸入', '代輸入模式', '結束代輸入', 'LINE模式', '確認無誤', '重新輸入', '建立場次', '教師建立場次', '教師接手', '人工接手', '結束接手', '完成選角', '失敗原因', 'AI預測下一餐', '預測下一餐', 'AI預測示範', '低碳三方案', '三方案', '選A方案', '選B方案', '選C方案'];
           const inFlow = s.state !== 'idle' && s.state !== 'done';
           const mentioned = !!(event.message.mention && event.message.mention.mentionees && event.message.mention.mentionees.some(m => m.isSelf));
           const isGroup = event.source && (event.source.type === 'group' || event.source.type === 'room');
