@@ -33,3 +33,7 @@ app.post('/webhook',express.raw({type:'*/*'}),async(req,res)=>{
 });
 const port=process.env.PORT||3000;
 app.listen(port,()=>console.log('listening on '+port));
+const fs=require('fs');const sharp=require('sharp');
+async function png(res,file){try{const buf=await sharp(fs.readFileSync(file)).png().toBuffer();res.type('png').send(buf);}catch(e){res.status(500).send(String(e));}}
+app.get('/richmenu.png',(req,res)=>png(res,'richmenu.svg'));
+app.get('/avatar.png',(req,res)=>png(res,'avatar.svg'));
